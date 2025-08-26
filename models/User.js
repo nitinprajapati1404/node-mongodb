@@ -38,7 +38,7 @@ const userSchema = new Schema({
         type: Date,
         default: Date.now, // Set default value to the current date
     },
-    updateddAt: {
+    updatedAt: {
         type: Date,
         default: Date.now, // Set default value to the current date
     },

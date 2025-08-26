@@ -14,8 +14,8 @@ const Sessions = require('../models/Sessions');
  * @param {*} res :json with universityId 
  * @returns 
  */
-const create =  async (req,res)=>{
-    try{
+const create = async (req, res) => {
+    try {
         const newUser = new User({
             email: req.body.email,
             password: req.body.password,
@@ -24,15 +24,19 @@ const create =  async (req,res)=>{
             first_name: req.body.first_name,
             last_name: req.body.last_name
         });
-        let userCreated = await newUser.save();
-        if (userCreated) {
-            return res.json({ status: true, message: "User Created Successfully", error: null, data: { _id: userCreated._id} })
-            
-        } else {
-            return res.json({ status: false, message: "User not created!", error: null, data: {} })
+        const userCreated = await newUser.save();
+        // Omit password from the response
+        userCreated.password = undefined;
+        return res.status(201).json({ status: true, message: "User Created Successfully", data: userCreated });
+    } catch (error) {
+        // Handle validation errors and other issues
+        if (error.name === 'ValidationError') {
+            return res.status(400).json({ status: false, message: error.message, error: error });
         }
-    }catch(error){        
-        return res.json({ status: false, message: "Something went wrong!", error: error, data: {} })
+        if (error.code === 11000) {
+            return res.status(409).json({ status: false, message: "Email or University ID already exists.", error: error });
+        }
+        return res.status(500).json({ status: false, message: "Something went wrong!", error: error.message });
     }
 }
 
@@ -44,54 +48,64 @@ const create =  async (req,res)=>{
  * @param {*} res : json with user info and token which will be used in next APis
  * @returns 
  */
-const login = async (req,res)=>{
-    try{
-        let finalResult = {};
+const login = async (req, res) => {
+    try {
+        const user = await User.findOne({ universityId: req.body.universityId }).select('+password');
+        if (!user) {
+            return res.status(404).json({ status: false, message: "User not found" });
+        }
 
-        async.waterfall([
-            //Find user by universityId  & Validate Password
-            async (calllback) => {                                    
-                finalResult.userdetails = await User.findOne({ universityId: req.body.universityId }, { _id: 1, universityId: 1, password: 1, role: 1 });
-                var result = bcrypt.compareSync(req.body.password, finalResult.userdetails.password);
-                if (!result) {
-                    calllback({ status: false, message:"User Not Found"});    
-                }
-                calllback();
-                
-            },
-            //Generate Authenticate Token
-            async (calllback) => {
-                let tokenObj = {
-                    _id: finalResult.userdetails._id,
-                    universityId: finalResult.userdetails.universityId,
-                    role: finalResult.userdetails.role,
-                }
-                finalResult.token = jwt.sign(JSON.stringify(tokenObj), process.env.jwtsecretkey);
-                calllback()
-            },
-        ], (error) => {
-            if (error) {
-                return res.json({ status: false, message: error.message});
-            }
-            return res.json({ status: true, message: "User logged in succesfully", data: { _id: finalResult.userdetails ._id}, token: finalResult.token,error:null });
-        })
+        const isMatch = await bcrypt.compare(req.body.password, user.password);
+        if (!isMatch) {
+            return res.status(401).json({ status: false, message: "Invalid credentials" });
+        }
 
-    }catch(error){
-        return res.json({status:false, message : "User not found",data:{},error:null,token:""});
+        const tokenObj = {
+            _id: user._id,
+            universityId: user.universityId,
+            role: user.role,
+        };
+
+        const token = jwt.sign(JSON.stringify(tokenObj), process.env.jwtsecretkey);
+
+        // Omit password from the response
+        user.password = undefined;
+
+        return res.json({
+            status: true,
+            message: "User logged in successfully",
+            data: user,
+            token: token
+        });
+
+    } catch (error) {
+        return res.status(500).json({ status: false, message: "Something went wrong!", error: error.message });
     }
-} 
+}
 
 /***
  * @description : STEP 2 : This Function will check Availibility of sessions
  * @param {*} req dean_id : id of dean
  */
-let chekckAvilableSessions = async (req,res)=>{
+const chekckAvilableSessions = async (req, res) => {
     try {
-        let currentDate = moment(); 
-        let deansAvailableSessions = await Sessions.find({ dean_id: req.query.dean_id, start_time: { $gt: currentDate }, student_id: { $exists: false } })
-        return res.json({ status: true,data:deansAvailableSessions, message:"Availalbe sessions of Dean",error:null });
+        const currentDate = moment();
+        const deansAvailableSessions = await Sessions.find({
+            dean_id: req.query.dean_id,
+            start_time: { $gt: currentDate },
+            student_id: { $exists: false }
+        });
+        return res.json({
+            status: true,
+            data: deansAvailableSessions,
+            message: "Available sessions of Dean"
+        });
     } catch (error) {
-        return res.json({ status: false,data:[],mesage:"No Available Sessions",data:[],error:null });
+        return res.status(500).json({
+            status: false,
+            message: "No Available Sessions",
+            error: error.message
+        });
     }
 }
 
@@ -101,12 +115,19 @@ let chekckAvilableSessions = async (req,res)=>{
  * Here User id will be taken from session
  */
 
-let bookSlot = async (req, res) => {
+const bookSlot = async (req, res) => {
     try {
-        await Sessions.updateOne({ _id: req.body.session_id },{"student_id":req.user._id},{new:true});        
-        return res.json({ status: true });
+        const updatedSession = await Sessions.findByIdAndUpdate(
+            req.body.session_id,
+            { "student_id": req.user._id },
+            { new: true }
+        );
+        if (!updatedSession) {
+            return res.status(404).json({ status: false, message: "Session not found" });
+        }
+        return res.json({ status: true, message: "Slot booked successfully", data: updatedSession });
     } catch (error) {
-        return res.json({ status: false });
+        return res.status(500).json({ status: false, message: "Failed to book slot", error: error.message });
     }
 }
 /**
@@ -116,13 +137,25 @@ let bookSlot = async (req, res) => {
  * @description : Step 5 : Dean sees a list of all pending sessions - student name, and slot details. Currently only A.
  */
 
-let checkBookedSessionsofDean = async (req, res) => {
+const checkBookedSessionsofDean = async (req, res) => {
     try {
-        let currentDate = moment(); 
-        let result = await Sessions.find({ dean_id: req.user._id, start_time: { $gt: currentDate }, student_id: { $exists: true } }).populate('student_id', '_id universityId first_name last_name'); 
-        return res.json({ status: true,data:result,mesage:"Booked sessions",error:null });
+        const currentDate = moment();
+        const result = await Sessions.find({
+            dean_id: req.user._id,
+            start_time: { $gt: currentDate },
+            student_id: { $exists: true }
+        }).populate('student_id', '_id universityId first_name last_name');
+        return res.json({
+            status: true,
+            data: result,
+            message: "Booked sessions"
+        });
     } catch (error) {
-        return res.json({ status: false,data:[],mesage:"No booked sessions",error:null });
+        return res.status(500).json({
+            status: false,
+            message: "No booked sessions",
+            error: error.message
+        });
     }
 }
 /**
@@ -141,14 +174,27 @@ let checkBookedSessionsofDean = async (req, res) => {
  */
 
 /** Step 13 :  update manual date of Student A's Dean's Session */
-let updateTimeManual = async (req,res)=>{
+const updateTimeManual = async (req, res) => {
     try {
-        let oldDate = moment().subtract(7, 'd')
-        let oldDate1hr = moment().subtract(7, 'd').add(1,'h');
-        await Sessions.updateOne({ dean_id: req.body.dean_id, "student_id": req.body.student_id }, { "start_time": oldDate, end_time: oldDate1hr }, { new: true });
-        res.json({ status: true });
+        const { dean_id, student_id, start_time, end_time } = req.body;
+
+        if (!moment(start_time).isValid() || !moment(end_time).isValid()) {
+            return res.status(400).json({ status: false, message: "Invalid date format" });
+        }
+
+        const updatedSession = await Sessions.findOneAndUpdate(
+            { dean_id: dean_id, student_id: student_id },
+            { start_time: new Date(start_time), end_time: new Date(end_time) },
+            { new: true }
+        );
+
+        if (!updatedSession) {
+            return res.status(404).json({ status: false, message: "Session not found for the given dean and student" });
+        }
+
+        res.json({ status: true, message: "Session time updated successfully", data: updatedSession });
     } catch (error) {
-        res.json({status:false});
+        res.status(500).json({ status: false, message: "Failed to update session time", error: error.message });
     }
 }
 
